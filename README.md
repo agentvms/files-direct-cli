@@ -166,7 +166,7 @@ MIT.
 Every version is attached to a release here as a package file. This works whether or not the package is on npm:
 
 ```
-npm install -g https://github.com/agentvms/files-direct-cli/releases/download/v0.2.3/files-direct-0.2.3.tgz
+npm install -g https://github.com/agentvms/files-direct-cli/releases/download/v0.2.4/files-direct-0.2.4.tgz
 ```
 
 ## The plugin
