@@ -59,11 +59,14 @@ files-direct receive "<link or code>" --remember --name "Office laptop"
 files-direct receive --saved --to ./inbox
 files-direct devices
 files-direct devices forget 1
+files-direct devices always 1 on
 ```
 
 `--remember` on `receive` asks the other device (a page, the window or another program) to remember this computer, once they are connected. The other person is asked, and sees the name you give with `--name` (default: this computer's own name); it also says yes when the other device asks first. The run does not end while that is under way. Both sides keep the other's name and a secret they share: this computer in one file in your own data folder (`devices.json`, readable by you only; `FILES_DIRECT_DATA` names another folder), the other device in its browser. Nothing about the name goes to our servers.
 
 From then on, when this computer waits, the other device shows "Send to <name>" with no link, QR code or code. `receive --saved` is that wait: it takes one batch from the first remembered device that asks, by the same rules as `receive` (`--max-size`, nothing replaced unless `--overwrite`), and ends. `--timeout <minutes>` (default 30, 0 waits for ever) gives up with `nobody_came`. It joins no room but the ones a remembered device opens, because only a device that holds the shared secret can make the room's address. `devices` lists what this computer remembers (numbered, names only); `devices forget <number or name>` ends it here and on the other device, at once if that device is open, and otherwise the next time it looks. At most 10 devices.
+
+`devices always <number or name> on|off` sets "Always accept from this device" for the Files Direct app (off for every device until you turn it on, and `devices` marks the ones that are on). While the app runs, a send of 200 MB or less from such a device is saved with no question, to the same folder, and the app shows a notice naming the device and the files; a bigger send is asked about first, and the window says why. Turn it on only for your own devices. It changes nothing for `receive`.
 
 `files-direct listen` is what the Files Direct app's tray runs: it keeps waiting for remembered devices and, when one asks to send, opens the Files Direct window on that meeting and asks the person before anything is saved.
 
@@ -166,7 +169,7 @@ MIT.
 Every version is attached to a release here as a package file. This works whether or not the package is on npm:
 
 ```
-npm install -g https://github.com/agentvms/files-direct-cli/releases/download/v0.2.4/files-direct-0.2.4.tgz
+npm install -g https://github.com/agentvms/files-direct-cli/releases/download/v0.2.5/files-direct-0.2.5.tgz
 ```
 
 ## The plugin
@@ -177,4 +180,4 @@ The `plugin/` folder is a Claude plugin that runs `files-direct mcp` for you; `p
 
 This repository is generated: the files here are written by one export step from the private repository that holds the whole of Files Direct, so there is one source of the protocol and nothing here is edited by hand. Open an issue here for anything about the program or the plugin; a change is made at the source and comes back in the next version.
 
-Releases are made by a workflow in `.github/workflows/release.yml`: a version tag builds the package on a GitHub-hosted runner, attaches it to a release, and publishes it to npm with npm trusted publishing (no stored token).
+Releases are made by a workflow in `.github/workflows/release.yml`: a version tag first runs the desktop app's own tests on the tag's commit and publishes nothing unless they pass; then it builds the package on a GitHub-hosted runner, attaches it to a release, and publishes it to npm with npm trusted publishing (no stored token).

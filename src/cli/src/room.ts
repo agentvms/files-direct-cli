@@ -52,6 +52,8 @@ export type ProgramEvent =
   | { event: 'remember'; state: 'offered' | 'asked' | 'saved' | 'failed'; name?: string; why?: string }
   /** A saved device that is here asked to send: its name as this computer keeps it. */
   | { event: 'invite'; device: string }
+  /** "Always accept from this device" (files-direct-69): a send from a saved device with the switch on was saved with no question. Names are data from the other device; the program prints this on its own screen only. */
+  | { event: 'auto-saved'; device: string; files: string[]; folder: string; paths: string[] }
   /** The program is watching for saved devices. */
   | { event: 'listening'; devices: number }
   /** A saved device forgot this computer: it is no longer kept. */
@@ -70,6 +72,8 @@ export interface PairPort {
   handle(m: PairWire): void;
   /** Resolves when no try at remembering is under way. */
   settled(): Promise<void>;
+  /** Whether the other device can still be remembered from here: connected, able to, and not remembered yet. A run kept open after it finished (`Run.lingerMs`) is kept for this. */
+  canRemember?(): boolean;
   dispose(): void;
 }
 
@@ -165,6 +169,18 @@ export class Run {
   state: RunState = 'opening';
   /** Resolves when the run has ended, however it ended. */
   readonly done: Promise<Result>;
+  /**
+   * Set by a caller with a person at the screen, before the run finishes: after a transfer that finished, the connection to the other device stays open for this many milliseconds (or until
+   * `release()`) while remembering that device can still be answered (files-direct-64). `done` resolves at once, so the finished screen is shown while the connection is still there. 0: not kept.
+   */
+  lingerMs = 0;
+  /** The run finished and its connection was kept open for remembering (it may have been released since). */
+  lingered = false;
+  /** Resolves when a kept connection ends: 'gone' (the other device left or the connection dropped), 'timeout' or 'released' (the caller let go). Never resolves for a run that was not kept. */
+  readonly released: Promise<'gone' | 'timeout' | 'released'>;
+  private resolveReleased!: (why: 'gone' | 'timeout' | 'released') => void;
+  private lingering = false;
+  private tornDown: Promise<void> | null = null;
   /** Sender: resolves with the link and code as soon as the room has them. Receiver: resolves once what is offered was listed and taken. Rejects with the result if the run ended first. */
   readonly opened: Promise<void>;
   progress = { done: 0, total: 0, speed: 0, eta: null as number | null, file: '' };
@@ -216,6 +232,19 @@ export class Run {
       this.rejectOpened = no;
     });
     this.opened.catch(() => {});
+    this.released = new Promise((r) => (this.resolveReleased = r));
+  }
+
+  /** Lets go of a connection that was kept open after the run finished: the other device is told the room is over, and everything is closed. Resolves when it is closed. */
+  release(why: 'gone' | 'timeout' | 'released' = 'released'): Promise<void> {
+    if (this.lingering) {
+      this.lingering = false;
+      this.pair?.dispose();
+      this.resolveReleased(why);
+      // let the other side hear the last word before the room goes
+      this.tornDown = new Promise((resolve) => this.timers.push(setTimeout(() => void this.teardown().then(resolve), why === 'gone' ? 0 : GRACE_MS)));
+    }
+    return this.tornDown ?? Promise.resolve();
   }
 
   // ---- what anyone may ask --------------------------------------------------------------------
@@ -280,14 +309,23 @@ export class Run {
     if (this.ended) return;
     this.ended = true;
     this.knockGone?.abort();
-    this.pair?.dispose();
     const ok = outcome === 'finished';
+    // a person is at the screen and the other device can still be remembered: the connection stays open a while longer
+    const stay = ok && this.lingerMs > 0 && this.pair?.canRemember?.() === true;
+    if (!stay) this.pair?.dispose();
     const message = reasonText(outcome, { wait: ctx.wait, install: this.env.install });
     const result: Result = { outcome, message, files: this.batch?.files ?? this.fileCount, bytes: this.batch?.bytes ?? 0, route: this.route, saved: this.saved, ...(ctx.wait === undefined ? {} : { wait: ctx.wait }) };
     this.setState(ok ? 'finished' : outcome === 'cancelled' || outcome === 'closed' ? 'cancelled' : 'failed');
     this.note(ok ? { event: 'finished', files: result.files, bytes: result.bytes, route: this.route } : { event: 'failed', reason: outcome as Reason, message });
     this.rejectOpened(result);
     this.keepRecord();
+    if (stay) {
+      this.lingering = true;
+      this.lingered = true;
+      this.timers.push(setTimeout(() => void this.release('timeout'), this.lingerMs));
+      this.resolveDone(result);
+      return;
+    }
     // let the other side hear the last word before the room goes
     this.timers.push(setTimeout(() => void this.teardown().then(() => this.resolveDone(result)), this.pc ? GRACE_MS : 0));
   }
@@ -391,7 +429,10 @@ export class Run {
       onLog: () => this.keepRecord(),
       onLost: () => {
         this.pair?.connected(false);
-        if (this.ended) return;
+        if (this.ended) {
+          if (this.lingering) void this.release('gone');
+          return;
+        }
         // someone who opened an ask and went away before sending anything is not the end of it: the link still works for their next try
         if (this.asking !== null && !this.batch) return this.setState('waiting');
         this.finish(this.batch ? 'lost' : 'network');
@@ -484,6 +525,7 @@ export class Run {
       this.keepRecord();
       this.conn.onSignal(m);
     } else if (m.t === 'room-closed' || m.t === 'receiver-left') {
+      if (this.lingering) void this.release('gone'); // the other device left a room that was kept open for remembering it
       if (m.t === 'receiver-left' && this.batch && !this.ended) this.finish('lost');
     } else if (m.t === 'error' || m.t === 'password-set' || m.t === 'password-cleared') {
       // nothing to do: the password is set before anyone can be at the door
@@ -507,6 +549,7 @@ export class Run {
     else if (m.t === 'error' && m.reason === 'room-full') this.finish('room_full');
     else if (m.t === 'timed-out') this.finish('timed_out');
     else if (m.t === 'room-closed') {
+      if (this.lingering) void this.release('gone');
       if (!this.ended && this.state !== 'finished') this.finish(this.joinedOnce ? 'sender_left' : 'room_gone');
     } else if (m.t === 'route') this.onRoute(m);
     else if (m.t === 'ready') {
@@ -554,7 +597,11 @@ export class Run {
   }
 
   private onEngine(e: TransferEvent): void {
-    if (this.ended) return;
+    if (this.ended) {
+      // a kept connection still carries the frames of remembering, and nothing else
+      if (this.lingering && e.k === 'pair') this.pair?.handle(e.m);
+      return;
+    }
     switch (e.k) {
       case 'started':
         for (const f of e.files) {

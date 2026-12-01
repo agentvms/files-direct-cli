@@ -222,6 +222,9 @@ namespace FilesDirect
         ShellRun listenerRun;
         /// <summary>The run of the menu's Send, Ask and Receive while its window is open or opening: a second choice brings that window forward and starts no second run.</summary>
         ShellRun userRun;
+        /// <summary>Where a click on the last notice about saved files goes (files-direct-69): the one file, shown in Explorer, or the folder.</summary>
+        string noticeFile = "";
+        string noticeFolder = "";
 
         public Tray(bool updateNow)
         {
@@ -263,13 +266,60 @@ namespace FilesDirect
                     Program.Run("menu install --app --launcher \"" + Application.ExecutablePath + "\"", out status);
                 });
             }
-            if (Shell.Available)
-            {
-                listenerRun = new ShellRun("listen --app --shell-window", null, false, null);
-                if (!listenerRun.Start()) listenerRun = null;
-            }
-            else listener = Program.StartKept("listen --app");
+            // the listener is read in both cases (files-direct-69): the notice about files saved with no window must reach the person when the browser shows the windows too.
+            // Without WebView2 the engine opens each window in the browser itself ("--json" gives its lines, which this program reads only for that notice)
+            listenerRun = new ShellRun(Shell.Available ? "listen --app --shell-window" : "listen --app --json", null, false, null);
+            listenerRun.Notice = SavedNotice;
+            listenerRun.NoticeOnly = !Shell.Available;
+            if (!listenerRun.Start()) listenerRun = null;
             if (updateNow && !Program.Packaged) ThreadPool.QueueUserWorkItem(delegate { Install(); });
+        }
+
+        /// <summary>"Always accept from this device" (files-direct-69): the engine saved a send with no window and says which device and files. A notice names them; a click shows the file or opens the folder.</summary>
+        void SavedNotice(Dictionary<string, object> j)
+        {
+            string device = Program.Text(j, "device") ?? "another device";
+            List<string> names = new List<string>();
+            object raw;
+            System.Collections.IEnumerable list = j.TryGetValue("files", out raw) ? raw as System.Collections.IEnumerable : null;
+            if (list != null) foreach (object n in list) if (n != null) names.Add(n.ToString());
+            string shown = "";
+            for (int i = 0; i < names.Count && i < 3; i++) shown += (i > 0 ? ", " : "") + (names[i].Length > 40 ? names[i].Substring(0, 40) + "…" : names[i]);
+            if (names.Count > 3) shown += " and " + (names.Count - 3) + " more";
+            string folder = Program.Text(j, "folder") ?? "";
+            string place = folder.Length > 0 ? " in " + Path.GetFileName(folder.TrimEnd('\\', '/')) : "";
+            noticeFolder = folder;
+            noticeFile = "";
+            if (j.TryGetValue("paths", out raw))
+            {
+                System.Collections.IEnumerable paths = raw as System.Collections.IEnumerable;
+                int count = 0;
+                string only = "";
+                if (paths != null) foreach (object p in paths) { count++; only = p == null ? "" : p.ToString(); }
+                if (count == 1) noticeFile = only;
+            }
+            icon.BalloonTipTitle = Cut("Files saved from " + device, 60);
+            icon.BalloonTipText = Cut(shown + place, 240);
+            icon.BalloonTipIcon = ToolTipIcon.Info;
+            icon.BalloonTipClicked -= OpenNotice;
+            icon.BalloonTipClicked += OpenNotice;
+            icon.ShowBalloonTip(10000);
+        }
+
+        static string Cut(string text, int max)
+        {
+            return text.Length <= max ? text : text.Substring(0, max);
+        }
+
+        /// <summary>A click on the notice: only a place that exists on this computer is opened.</summary>
+        void OpenNotice(object sender, EventArgs e)
+        {
+            try
+            {
+                if (noticeFile.Length > 0 && File.Exists(noticeFile)) Process.Start("explorer.exe", "/select,\"" + noticeFile + "\"");
+                else if (noticeFolder.Length > 0 && Directory.Exists(noticeFolder)) Process.Start("explorer.exe", "\"" + noticeFolder + "\"");
+            }
+            catch (Exception) { }
         }
 
         void SendFiles()
@@ -558,6 +608,10 @@ namespace FilesDirect
         readonly SynchronizationContext ui;
         readonly Dictionary<string, AppForm> forms = new Dictionary<string, AppForm>();
         Process process;
+        /// <summary>Where "auto-saved" lines go (the listener only, files-direct-69); they carry no address and name no window.</summary>
+        public Action<Dictionary<string, object>> Notice;
+        /// <summary>The engine shows its own windows (the browser fallback): only the notice lines are read, and no window of this program is made.</summary>
+        public bool NoticeOnly;
         bool exited;
         bool slotHeld;
         bool finished;
@@ -627,6 +681,12 @@ namespace FilesDirect
         void Heard(string line)
         {
             Dictionary<string, object> j = Program.LastJson(line);
+            if (Program.Text(j, "event") == "auto-saved")
+            {
+                if (Notice != null) Notice(j);
+                return;
+            }
+            if (NoticeOnly) return;
             string address = Program.Text(j, "url");
             if (address == null) return;
             string kind = Program.Text(j, "event");

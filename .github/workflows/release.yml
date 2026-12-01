@@ -2,6 +2,9 @@
 # A version tag (v1.2.3) builds the package on a GitHub-hosted runner, attaches it to a GitHub release, and then publishes that same file to npm
 # with npm trusted publishing: no npm token is stored anywhere. The publish is its own job, after the release, so when npm refuses (for example
 # before the package is linked to this workflow in its settings on npmjs.com) the release stays and only that job fails; link the package and re-run it.
+# Nothing is published until the desktop app's own tests (the desktop-app workflow, on a Mac and on Windows) have passed on the tag's commit (files-direct-63):
+# they run first, as the job desktop-test, and the release, the npm package, the desktop files and the list of updates all come after it. When they fail, the run
+# ends there and nothing has been published; fix the cause and tag again.
 name: release
 
 on:
@@ -12,7 +15,14 @@ on:
 permissions: {}
 
 jobs:
+  # The desktop app's own tests, on the commit the tag points at. This is the desktop-app workflow itself, called here, so the tests that run are the ones that run on every push.
+  desktop-test:
+    uses: ./.github/workflows/desktop-app.yml
+    permissions:
+      contents: read
+
   release:
+    needs: desktop-test
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -73,8 +83,9 @@ jobs:
             exit 1
           fi
 
-  # The double-click app (files-direct-34): built on a machine of each system, then published with the signed list of updates. This does not hold up the npm publish above:
-  # when the signing key is not set, the desktop files are not published and this job says so in plain words; the release and the npm package stay as they are.
+  # The double-click app (files-direct-34): built on a machine of each system, then published with the signed list of updates. This does not hold up the npm publish above
+  # (the desktop tests did, before the release was made): when the signing key is not set, the desktop files are not published and this job says so in plain words;
+  # the release and the npm package stay as they are.
   desktop-build:
     needs: release
     runs-on: ${{ matrix.os }}

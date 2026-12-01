@@ -8,22 +8,27 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
+import { basename, relative } from 'node:path';
 import { cleanNote } from '../../shared/ask.ts';
 import { formatCode } from '../../shared/code.ts';
 import { doorOf } from './door.ts';
 import { etaText, size } from './format.ts';
 import { qrSvg } from './qr.ts';
 import { cleanDeviceName } from '../../shared/pair.ts';
-import type { SavedDevice } from '../../web/src/devices.ts';
+import { type SavedDevice, setAlways } from '../../web/src/devices.ts';
 import type { RememberView } from '../../web/src/remember.ts';
 import { SAVED } from '../../web/src/saved-copy.ts';
 import { PairHost, guessComputerName } from './pair-host.ts';
 import { APP_SAVED } from './window-copy.ts';
-import { type ProgramEvent, type Result, type Run, type RoomEnv, ask, receive, send } from './room.ts';
+import { type OfferedBatch, type ProgramEvent, type Result, type Run, type RoomEnv, ask, receive, send } from './room.ts';
 import { type SavedBook, meetingSecret } from './saved.ts';
+import { autoDecision } from './auto-accept.ts';
 import type { Picked, Skipped } from './fs-source.ts';
 import { EXIT, type Outcome, reasonText } from './words.ts';
 import { windowPage, windowPolicy } from './window-page.ts';
+
+/** How long the connection to the other device is kept open after a transfer finished, so the person can still remember it (files-direct-64). The finished screen is the same screen all that time. */
+const LINGER_MS = 15 * 60_000;
 
 export type Phase = 'home' | 'waiting' | 'connecting' | 'transferring' | 'done' | 'failed' | 'cancelled';
 export type Job = 'send' | 'ask' | 'receive';
@@ -57,10 +62,22 @@ export interface Snapshot {
   progressFile: string;
   where: string;
   /** Saved devices (files-direct-40): the start page lists them, a room offers to remember the device on the other side, and a saved device that asks to send is answered here. Absent from a window with none. */
-  devices?: { id: string; name: string }[];
+  devices?: { id: string; name: string; always: boolean }[];
   remember?: RememberCard;
   /** A batch from a saved device waits for the person's yes. */
   offer?: boolean;
+  /** Why the person is asked when the device is set to "Always accept" (files-direct-69): the send is over the limit. */
+  why?: string;
+}
+
+/** "Always accept from this device" (files-direct-69): the window of a saved device's meeting that may take the send with no question. */
+export interface DeskAuto {
+  /** The most one send may total and still be taken with no question, in bytes. */
+  maxBytes: number;
+  /** The person has to be asked after all (the switch was turned off, or the send is over the limit): the window must open now. */
+  asking(): void;
+  /** The send was taken with no question and every file was saved and checked. */
+  saved(info: { device: string; files: string[]; folder: string; paths: string[] }): void;
 }
 
 export interface DeskOptions {
@@ -69,6 +86,8 @@ export interface DeskOptions {
   book?: SavedBook;
   /** A saved device asked to send (the program that keeps watching hands it over): the window opens on that meeting. */
   invited?: { dev: SavedDevice; nonce: string };
+  /** Set only for a meeting of a saved device whose switch is on (the listener decides): no window is shown until `asking` is called. */
+  auto?: DeskAuto;
   /** Where what the window receives is saved. Chosen by the program (the person's Downloads folder, or --to), never by the page. */
   downloads: string;
   /** What to send: from the program's arguments. None: the window opens on its start page. */
@@ -104,12 +123,21 @@ export class Desk {
   private offerAnswer: ((yes: boolean) => void) | null = null;
   /** The name of the saved device this window was opened for, while it is that meeting. */
   private fromSaved = '';
+  /** This meeting's send was taken with no question (files-direct-69). */
+  private autoTaken = false;
+  /** The person was asked after all: the window is on screen. */
+  private asked = false;
 
   constructor(private readonly o: DeskOptions) {
     this.ended = new Promise((r) => (this.resolveEnded = r));
     this.s = this.fresh('home');
     this.s.where = o.downloads;
-    if (o.invited) void this.startJob(() => this.startSaved(o.invited!.dev, o.invited!.nonce));
+    if (o.invited) {
+      void this.startJob(() => this.startSaved(o.invited!.dev, o.invited!.nonce)).then((r) => {
+        // with no window shown (files-direct-69) a meeting that cannot start has nobody to tell, so it ends here and the listener is free for the next invitation; a shown window keeps its start page
+        if (!r.ok && this.o.auto && !this.asked) this.close();
+      });
+    }
     else if (o.picked && o.picked.files.length > 0) this.startSend(o.picked.files, o.picked.skipped);
   }
 
@@ -121,7 +149,7 @@ export class Desk {
     const snap: Snapshot = { ...this.s, items: [...this.s.items], progress: { ...this.s.progress } };
     // the start page lists the devices this computer remembers; with none, it is the page it always was
     const kept = this.s.phase === 'home' ? (this.o.book?.devices() ?? []) : [];
-    if (kept.length > 0) snap.devices = kept.map((d) => ({ id: d.id, name: d.name }));
+    if (kept.length > 0) snap.devices = kept.map((d) => ({ id: d.id, name: d.name, always: d.always === true }));
     return snap;
   }
 
@@ -166,6 +194,12 @@ export class Desk {
         await this.o.book.forget(dev);
         return { ok: true };
       }
+      case 'always': {
+        // "Always accept from this device" (files-direct-69): the program's own file is changed; the other device is never told
+        const dev = this.o.book?.devices().find((d) => d.id === b.id);
+        if (!dev || !this.o.book || typeof b.on !== 'boolean') return { ok: false, error: 'That device is not remembered here.' };
+        return setAlways(this.o.book.kv, dev.id, b.on) ? { ok: true } : { ok: false, error: 'This computer would not keep that change.' };
+      }
       case 'ask': {
         const note = typeof b.note === 'string' ? b.note : '';
         return this.startJob(() => this.startAsk(note));
@@ -191,6 +225,10 @@ export class Desk {
     if (this.run && !this.result) {
       this.run.cancel();
       void this.run.done.then(() => this.resolveEnded(this.code()));
+    } else if (this.run?.lingered) {
+      // the connection kept open for remembering is closed, with the other device told, before the program goes
+      this.card = {};
+      void this.run.release('released').then(() => this.resolveEnded(this.code()));
     } else this.resolveEnded(this.code());
   }
 
@@ -268,8 +306,22 @@ export class Desk {
     this.fromSaved = dev.name;
     this.s = { ...this.fresh('connecting'), job: 'receive', title: APP_SAVED.invited(dev.name), sub: 'They are saved straight to ' + this.o.downloads + ' and checked. Nothing is replaced.', status: APP_SAVED.connecting(dev.name) };
     const pair = new PairHost({ kv: this.o.book!.kv, where: this.o.book!.where, guess: guessComputerName, saved: dev });
-    const confirm = () =>
+    const confirm = (offer: OfferedBatch) =>
       new Promise<boolean>((resolve) => {
+        // the switch is read again from this computer's own file now (it may have been turned off while connecting), never from anything the other device said
+        const auto = this.o.auto;
+        const now = this.o.book?.devices().find((d) => d.id === dev.id);
+        const verdict = auto ? autoDecision(now?.always === true, offer.bytes, auto.maxBytes) : 'ask';
+        if (verdict === 'auto') {
+          this.autoTaken = true;
+          resolve(true);
+          return;
+        }
+        if (verdict === 'over') this.s.why = APP_SAVED.overLimit(size(auto!.maxBytes));
+        if (auto) {
+          this.asked = true;
+          auto.asking();
+        }
         this.s.offer = true;
         this.offerAnswer = (yes) => {
           this.offerAnswer = null;
@@ -309,6 +361,7 @@ export class Desk {
 
   private begin(run: Run, job: Job): void {
     this.run = run;
+    run.lingerMs = LINGER_MS;
     this.accepted = false;
     void run.done.then((r) => this.over(r, job));
   }
@@ -374,6 +427,13 @@ export class Desk {
     return `Connected${this.how ? ' ' + this.how : ''}${this.who ? ' with ' + this.who : ''}. ${job === 'send' ? 'Waiting for them to accept…' : 'Waiting for the files…'}`;
   }
 
+  /** The other device left (or the time was up) while the finished screen offered to remember it: one plain sentence, and no button that cannot work. A device that was remembered stays said. */
+  private gone(): void {
+    if (this.s.remember?.state === 'saved') return;
+    this.card = {};
+    this.s.remember = { state: 'problem', text: SAVED.problem('gone'), again: false };
+  }
+
   private over(r: Result, job: Job): void {
     this.result = r;
     const s = this.s;
@@ -381,9 +441,26 @@ export class Desk {
     this.answer?.(false);
     this.offerAnswer?.(false);
     delete s.offer;
-    // a card that says it was remembered, or why not, stays on the closing screen; a question that was never answered goes
-    if (s.remember && s.remember.state !== 'saved' && s.remember.state !== 'problem') delete s.remember;
-    this.card = {};
+    delete s.why;
+    const run = this.run;
+    if (this.autoTaken && !this.asked && r.outcome === 'finished' && this.o.auto) {
+      const folder = this.o.downloads;
+      this.o.auto.saved({ device: this.fromSaved, files: r.saved.map((p) => relative(folder, p) || basename(p)), folder, paths: r.saved });
+    }
+    if (this.o.auto && !this.asked) {
+      // no window was ever shown (files-direct-69): nothing is left to look at or to remember, so the meeting ends here
+      this.card = {};
+      this.close();
+      return;
+    }
+    if (run?.lingered) {
+      // the connection to the other device is still open (files-direct-64): the offer stays, and answers still go through, until that device leaves, the person closes the window or the time is up
+      void run.released.then(() => this.gone());
+    } else {
+      // a card that says it was remembered, or why not, stays on the closing screen; a question that was never answered goes
+      if (s.remember && s.remember.state !== 'saved' && s.remember.state !== 'problem') delete s.remember;
+      this.card = {};
+    }
     const ok = r.outcome === 'finished';
     s.phase = ok ? 'done' : r.outcome === 'cancelled' || r.outcome === 'closed' ? 'cancelled' : 'failed';
     s.link = null;

@@ -8,7 +8,7 @@ import type { PairWire } from './transfer/frames.ts';
 import { type Keeper, type SavedDevice, addDevice, readStore, setSelfName } from './devices.ts';
 
 /** Why a try ended without a saved device. */
-export type RememberProblem = 'declined' | 'failed' | 'full' | 'busy' | 'timed-out' | 'not-saved';
+export type RememberProblem = 'declined' | 'failed' | 'full' | 'busy' | 'timed-out' | 'not-saved' | 'gone';
 
 /** What an idle screen says first: this side cancelled, or the other side stopped asking. Either way nothing was saved. */
 export type RememberSaid = 'cancelled' | 'withdrawn';
@@ -68,6 +68,8 @@ export class RememberFlow {
   private made: { id: string; token: string; secret: string } | null = null;
   private stop: (() => void) | null = null;
   private ended = false;
+  /** A device was kept by this flow: nothing is left to offer, so the other device leaving changes nothing on screen. */
+  private kept = false;
 
   constructor(private readonly d: RememberDeps) {}
 
@@ -305,8 +307,19 @@ export class RememberFlow {
 
   private finish(dev: SavedDevice): void {
     this.reset();
+    this.kept = true;
     this.d.view.saved(dev.name);
     this.d.saved(dev);
+  }
+
+  /**
+   * The other device left (its page closed or the connection dropped) while this one could still have been remembered: whatever the screen offered or asked becomes one plain sentence with no
+   * button. Nothing happens when nothing was offered, or when the device was already kept. A new connection offers it again.
+   */
+  gone(): void {
+    if (this.ended || this.kept || (this.mode === 'idle' && !this.available)) return;
+    this.available = false;
+    this.end('gone');
   }
 
   /** The room is over: nothing is left running, and a slot made for a try that did not finish is taken away. */

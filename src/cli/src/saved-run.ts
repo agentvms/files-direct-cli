@@ -3,11 +3,13 @@
  * remembering and of meeting are the page's own code (web/src/remember.ts, web/src/pairs.ts); this file only chooses what the command line says and does.
  */
 import { cleanDeviceName } from '../../shared/pair.ts';
+import { setAlways } from '../../web/src/devices.ts';
 import { SAVED } from '../../web/src/saved-copy.ts';
 import { PairHost, guessComputerName } from './pair-host.ts';
 import { type ProgramEvent, type Result, type RoomEnv, receive } from './room.ts';
 import { SavedBook, meetingSecret } from './saved.ts';
 import { reasonText } from './words.ts';
+import { APP_SAVED } from './window-copy.ts';
 
 export interface Say {
   out(text: string): void;
@@ -16,7 +18,7 @@ export interface Say {
 
 const stamp = () => new Date().toISOString();
 
-/** `files-direct devices` and `files-direct devices forget <number or name>`. */
+/** `files-direct devices`, `files-direct devices forget <number or name>` and `files-direct devices always <number or name> on|off` (files-direct-69). */
 export async function runDevices(words: string[], book: SavedBook, io: Say, json: boolean): Promise<number> {
   const [what, ...rest] = words;
   const line = (e: Record<string, unknown>, text: string) => io.out(json ? JSON.stringify({ event: 'devices', ...e, at: stamp() }) : text);
@@ -27,14 +29,22 @@ export async function runDevices(words: string[], book: SavedBook, io: Say, json
   };
   if (what === undefined) {
     const all = book.devices();
-    const names = all.map((d) => d.name);
     line(
-      { devices: names.map((name) => ({ name })) },
-      all.length === 0 ? 'No saved devices. Remember one with: files-direct receive <link> --remember' : 'Saved devices:\n' + names.map((n, i) => '  ' + (i + 1) + '  ' + n).join('\n'),
+      { devices: all.map((d) => ({ name: d.name, always: d.always === true })) },
+      all.length === 0 ? 'No saved devices. Remember one with: files-direct receive <link> --remember' : 'Saved devices:\n' + all.map((d, i) => '  ' + (i + 1) + '  ' + d.name + (d.always ? '  (files saved without asking)' : '')).join('\n'),
     );
     return 0;
   }
-  if (what !== 'forget' || rest.length !== 1) return fail('usage', 'Say what to do: devices, or devices forget <number or name>. Run files-direct help.');
+  if (what === 'always') {
+    const dev = rest.length === 2 ? book.find(rest[0]!) : null;
+    if (rest.length !== 2 || (rest[1] !== 'on' && rest[1] !== 'off')) return fail('usage', 'Say which device and on or off: devices always <number or name> on|off. Run files-direct help.');
+    if (!dev) return fail('usage', 'No single saved device is called that. Run files-direct devices to see the list, and use its number.');
+    const on = rest[1] === 'on';
+    if (!setAlways(book.kv, dev.id, on)) return fail('not-saved', 'This computer would not keep that change, so nothing was changed.');
+    line({ device: dev.name, always: on }, on ? dev.name + ': ' + APP_SAVED.alwaysHelp : dev.name + ': files from this device are asked about again.');
+    return 0;
+  }
+  if (what !== 'forget' || rest.length !== 1) return fail('usage', 'Say what to do: devices, devices forget <number or name>, or devices always <number or name> on|off. Run files-direct help.');
   const dev = book.find(rest[0]!);
   if (!dev) return fail('usage', 'No single saved device is called that. Run files-direct devices to see the list, and use its number.');
   const ended = (await book.forget(dev)) === 'ok';

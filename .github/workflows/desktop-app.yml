@@ -9,6 +9,8 @@ name: desktop-app
 on:
   push:
   pull_request:
+  # the release workflow calls this one on the tag's own commit and publishes nothing until it has passed (files-direct-63)
+  workflow_call:
 
 permissions:
   contents: read

@@ -68,7 +68,7 @@ Usage:
   files-direct send <file or folder>... [--password <word>] [--allow-code] [--timeout <minutes>] [--json]
   files-direct receive <link or nine-digit code> [--to <folder>] [--max-size <size>] [--overwrite] [--password <word>] [--remember [--name <name>]] [--json]
   files-direct receive --saved [--to <folder>] [--max-size <size>] [--overwrite] [--timeout <minutes>] [--json]
-  files-direct devices [forget <number or name>] [--json]
+  files-direct devices [forget <number or name> | always <number or name> on|off] [--json]
   files-direct ask [--note <text>] [--to <folder>] [--timeout <minutes>] [--max-size <size>] [--max-files <number>] [--allow-code] [--password <word>] [--json]
   files-direct open [<file or folder>...] [--to <folder>] [--no-window]   open the Files Direct window (what the right-click menu runs)
   files-direct listen [--json]                      keep running and open the window when a device this computer remembers asks to send (what the Files Direct app's tray does)
@@ -100,7 +100,8 @@ options" on Windows 11) and a Send to shortcut. Run menu remove before you unins
 Remembering a device: add --remember to receive. Once the other device is connected, this computer asks it to remember it (the other person is asked, and sees the name you give with --name,
 default this computer's own name; it is kept only on the two devices). It also says yes when the other device asks. From then on, the other device offers "Send to <name>" while this computer is
 waiting, with no link or code: files-direct receive --saved waits for it, takes one batch by the same rules as receive, and ends. devices lists what this computer remembers (kept in one file in
-your own data folder, readable by you only); devices forget <number or name> ends it here and on the other device.
+your own data folder, readable by you only); devices forget <number or name> ends it here and on the other device. devices always <number or name> on|off sets "Always accept from this device" for the Files Direct app
+(off for every device until you turn it on): while the app runs, a send of 200 MB or less from that device is saved with no question and a notice names the device and the files; a bigger one is asked about first.
 
 --json prints one JSON object per line instead of text, and ends with {"event":"finished"} or {"event":"failed","reason":"..."}.
 Exit status: 0 done, 2 the command was typed wrong, 3 the other side said no (or, for ask, sent nothing in time), 4 could not get in, 5 a limit (wait and try again),
@@ -164,6 +165,8 @@ function describe(e: ProgramEvent, tty: boolean): string | null {
       return `Waiting for a device this computer remembers (${e.devices}).`;
     case 'forgotten':
       return `${e.device} forgot this computer, so it is no longer kept here.`;
+    case 'auto-saved':
+      return `Saved ${e.files.length === 1 ? e.files[0] : e.files.length + ' files'} from ${e.device} to ${e.folder} (always accepted from this device).`;
     case 'finished':
       return null;
     case 'failed':

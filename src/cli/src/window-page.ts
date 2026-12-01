@@ -58,6 +58,16 @@ label{font-size:.8125rem;font-weight:600}
 .card[data-state=problem] p{color:var(--fd-danger-ink)}
 .hint{color:var(--fd-ink-muted);font-size:.8125rem}
 .actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+.files.devs{max-height:none}
+.files li.dev{flex-wrap:wrap;align-items:center}
+.files li.dev .n{flex:1;min-width:0}
+.sw{display:flex;align-items:center;gap:10px;width:100%;font-weight:500;cursor:pointer}
+.sw input{appearance:none;-webkit-appearance:none;flex:none;position:relative;width:40px;height:24px;margin:0;border-radius:var(--fd-radius-pill);border:1px solid var(--fd-border-strong);background:var(--fd-inset);cursor:pointer;transition:background var(--fd-dur-fade) var(--fd-ease),border-color var(--fd-dur-fade) var(--fd-ease)}
+.sw input::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:var(--fd-ink-secondary);transition:transform var(--fd-dur-fade) var(--fd-ease)}
+.sw input:checked{background:var(--fd-pine-600);border-color:var(--fd-pine-600)}
+.sw input:checked::after{transform:translateX(16px);background:var(--fd-on-pine)}
+@media (prefers-reduced-motion:reduce){.sw input,.sw input::after{transition:none}}
+.dev .help{width:100%}
 [hidden]{display:none!important}
 `;
 
@@ -77,6 +87,8 @@ const WORDS = {
   panelHelp: APP_SAVED.panelHelp,
   forget: APP_SAVED.forget,
   forgetPrefix: APP_SAVED.forgetLabel(''),
+  always: APP_SAVED.always,
+  alwaysHelp: APP_SAVED.alwaysHelp,
   accept: APP_SAVED.accept,
   declineOffer: APP_SAVED.noThanks,
 };
@@ -130,11 +142,18 @@ function button(text, cls, fn) { const b = el('button', cls, text); b.onclick = 
 function devices(list) {
   const box = el('div', 'ask');
   box.append(el('h2', '', T.panelTitle), el('div', 'small', T.panelHelp));
-  const ul = el('ul', 'files');
+  const ul = el('ul', 'files devs');
   for (const d of list) {
-    const li = el('li'); li.append(el('span', 'n', d.name));
+    const li = el('li', 'dev'); li.append(el('span', 'n', d.name));
     const b = button(T.forget, '', () => act({ do: 'forget', id: d.id })); b.setAttribute('aria-label', T.forgetPrefix + d.name);
-    li.append(b); ul.append(li);
+    li.append(b);
+    // "Always accept from this device": a real switch (a checkbox with the switch role), named for the device, with what it means under it
+    const sw = el('label', 'sw'); const box = el('input'); box.type = 'checkbox'; box.setAttribute('role', 'switch'); box.checked = d.always === true;
+    box.id = 'always-' + d.id; box.setAttribute('data-keep', box.id); box.setAttribute('aria-label', T.always + ': ' + d.name); box.setAttribute('aria-describedby', 'always-help-' + d.id);
+    box.onchange = () => act({ do: 'always', id: d.id, on: box.checked });
+    sw.append(box, el('span', '', T.always));
+    const help = el('div', 'small help', T.alwaysHelp); help.id = 'always-help-' + d.id;
+    li.append(sw, help); ul.append(li);
   }
   box.append(ul);
   return box;
@@ -201,6 +220,7 @@ function room(s) {
   }
   p.append(head(s.title, s.sub));
   if (s.items.length) p.append(list(s.items, s.more));
+  if (s.offer && s.why) p.append(el('div', 'sub why', s.why));
   if (s.phase === 'waiting' && s.link) p.append(share(s));
   if (s.knock) {
     const k = el('div', 'knock'); k.setAttribute('role', 'alert');
@@ -228,8 +248,10 @@ function draw(s) {
   if (typing && document.activeElement.id === 'device-name' && s.remember && (s.remember.state === 'form' || s.remember.state === 'asked') && lastPhase === s.phase) return;
   const before = last;
   last = key; lastPhase = s.phase;
+  const keep = document.activeElement && document.activeElement.getAttribute && document.activeElement.getAttribute('data-keep');
   const main = $('main'); clear(main);
   main.append(s.phase === 'home' ? home(s) : room(s));
+  if (keep) { const again = document.getElementById(keep); if (again) again.focus(); }
   const nameBox = $('device-name'); if (nameBox && before.indexOf('"remember":{"state":"' + (s.remember && s.remember.state) + '"') < 0) { nameBox.focus(); nameBox.select(); }
   // only the closing screens take the focus: a stray key must never answer "let them in"
   const f = main.querySelector('button.primary'); if (f && (s.phase === 'done' || s.phase === 'failed' || s.phase === 'cancelled')) f.focus();

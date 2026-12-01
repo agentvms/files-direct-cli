@@ -54,6 +54,9 @@ export const REPORT_KEYFRAME_BYTES = 300 * 1024;
 export const REPORT_ATTACH_WINDOW_MS = 15 * 60 * 1000;
 /** A recording that never got its still frames is deleted after this long. */
 export const REPORT_STALE_MS = HOUR_MS;
+/** files-direct-69: the most one send from a device set to "Always accept from this device" may total (decimal megabytes, the unit the window shows) and still be saved with no question. Over it, the window asks as before. Not shown to the person. */
+export const AUTO_ACCEPT_MAX_BYTES = 200_000_000;
+
 /** The test lane (docs/TEST-LANE.md): the request header that marks a test report or room, and how long a left-over test report lives. */
 export const TEST_LANE_HEADER = 'x-fd-test-lane';
 /** The same token as a cookie: a browser cannot add a header to its own socket, so a browser run marks its rooms this way. */

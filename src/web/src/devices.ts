@@ -20,6 +20,8 @@ export interface SavedDevice {
   made: number;
   /** What this person calls that device, when it is not the name the device gave itself (files-direct-45). Kept in this browser only, never said to the other device. Older entries have none. */
   nick?: string;
+  /** files-direct-69: "Always accept from this device" (the desktop app only; the browser never sets or shows it). Present only as true; absent is off, so every device saved before it reads as off. */
+  always?: true;
 }
 
 export interface DeviceStore {
@@ -41,7 +43,7 @@ function valid(d: unknown): SavedDevice | null {
   if (typeof r.id !== 'string' || !PAIR_ID_PATTERN.test(r.id) || typeof r.secret !== 'string' || !PAIR_SECRET_PATTERN.test(r.secret) || !name) return null;
   if (!PAIR_SIDES.includes(r.side as PairSide)) return null;
   const nick = cleanDeviceName(r.nick);
-  return { id: r.id, name, secret: r.secret, side: r.side as PairSide, made: typeof r.made === 'number' && Number.isFinite(r.made) ? r.made : 0, ...(nick ? { nick } : {}) };
+  return { id: r.id, name, secret: r.secret, side: r.side as PairSide, made: typeof r.made === 'number' && Number.isFinite(r.made) ? r.made : 0, ...(nick ? { nick } : {}), ...(r.always === true ? { always: true as const } : {}) };
 }
 
 /** What is kept. A storage that cannot be read, text that is not JSON, or a version this page does not know gives an empty list; a bad entry is dropped, the rest stay. */
@@ -99,6 +101,21 @@ export function renameDevice(kv: Keeper, id: string, name: string): boolean {
   const have = store.devices.find((d) => d.id === id);
   if (!clean || !have || have.nick || have.name === clean) return false;
   return write(kv, { ...store, devices: store.devices.map((d) => (d.id === id ? { ...d, name: clean } : d)) });
+}
+
+/** Turns "Always accept from this device" on or off for one device (files-direct-69). Off removes the field. False when the device is not kept or the storage would not keep the change. */
+export function setAlways(kv: Keeper, id: string, on: boolean): boolean {
+  const store = readStore(kv);
+  if (!store.devices.some((d) => d.id === id)) return false;
+  return write(kv, {
+    ...store,
+    devices: store.devices.map((d) => {
+      if (d.id !== id) return d;
+      const rest = { ...d };
+      delete rest.always;
+      return on ? { ...rest, always: true as const } : rest;
+    }),
+  });
 }
 
 /** This browser's own name. */

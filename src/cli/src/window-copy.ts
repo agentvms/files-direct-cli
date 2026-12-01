@@ -11,5 +11,8 @@ export const APP_SAVED = {
   panelTitle: 'Saved devices',
   panelHelp: 'Devices you chose to remember. They can send to this computer while Files Direct is running.',
   forget: 'Forget',
+  always: 'Always accept from this device',
+  alwaysHelp: 'Files from this device are saved without asking. Turn on only for your own devices.',
+  overLimit: (limit: string): string => "Over " + limit + ", so we're asking first.",
   forgetLabel: (name: string): string => 'Forget ' + name,
 } as const;

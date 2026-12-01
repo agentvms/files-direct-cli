@@ -5,6 +5,7 @@
 // address and nothing else. No second copy of the page, nothing else listening.
 import AppKit
 import Foundation
+import UserNotifications
 import WebKit
 
 let resources = Bundle.main.resourcePath ?? ""
@@ -240,7 +241,7 @@ func originalPathIfTranslocated() -> String? {
     return original.path
 }
 
-final class Delegate: NSObject, NSApplicationDelegate {
+final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     var item: NSStatusItem?
     /// The engine's listener (files-direct-40): it holds the connection to every device this computer remembers while the app runs, and prints the address of a page when one asks to send. It ends by itself
     /// within seconds of this program going away.
@@ -280,6 +281,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
             return
         }
         installMainMenu()
+        UNUserNotificationCenter.current().delegate = self
         let bar = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = bar.button {
             if let image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: "Files Direct") {
@@ -369,12 +371,50 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
     /// What an engine says. A page that is ready is shown; a meeting that is over closes its window.
     func heard(_ line: [String: Any], run: Run?) {
+        // "Always accept from this device" (files-direct-69): the engine saved a send with no window; it only says which device and files, and this program tells the person
+        if (line["event"] as? String) == "auto-saved" { savedNotice(line); return }
         guard let address = line["url"] as? String else { return }
         switch line["event"] as? String {
         case "window": showWindow(address, run: run)
         case "closed": windows[address]?.endedByEngine()
         default: break
         }
+    }
+
+    /// A system notice naming the device and the files an "always accept" send saved. Clicking it shows the file (one file) or opens the folder. Asking leave to show notices happens the first time one is due.
+    func savedNotice(_ line: [String: Any]) {
+        let device = (line["device"] as? String) ?? "another device"
+        let names = (line["files"] as? [String]) ?? []
+        let folder = (line["folder"] as? String) ?? ""
+        let paths = (line["paths"] as? [String]) ?? []
+        let shown = names.prefix(3).joined(separator: ", ") + (names.count > 3 ? " and \(names.count - 3) more" : "")
+        let content = UNMutableNotificationContent()
+        content.title = "Files saved from " + device
+        content.body = shown + (folder.isEmpty ? "" : " in " + URL(fileURLWithPath: folder).lastPathComponent)
+        content.userInfo = ["folder": folder, "path": paths.count == 1 ? paths[0] : ""]
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert]) { granted, _ in
+            guard granted else { return }
+            center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil), withCompletionHandler: nil)
+        }
+    }
+
+    /// A notice is shown even while this program is the front one.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+        done([.banner])
+    }
+
+    /// Clicking a notice: the saved file is shown in Finder, or the folder is opened. Only a place that exists on this computer.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
+        let info = response.notification.request.content.userInfo
+        let path = (info["path"] as? String) ?? ""
+        let folder = (info["folder"] as? String) ?? ""
+        if !path.isEmpty, FileManager.default.fileExists(atPath: path) {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        } else if !folder.isEmpty, FileManager.default.fileExists(atPath: folder) {
+            NSWorkspace.shared.open(URL(fileURLWithPath: folder))
+        }
+        done()
     }
 
     /// Shows the engine's page in a window. Only an address on this computer's own loopback, under /w/, is ever shown: anything else the engine might print is ignored.

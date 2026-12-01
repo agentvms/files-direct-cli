@@ -11,6 +11,7 @@ import type { ProgramEvent, RoomEnv } from './room.ts';
 import type { SavedBook } from './saved.ts';
 import { showWindow, windowEnded } from './show.ts';
 import { dataDir } from './store.ts';
+import { autoLimit } from './auto-accept.ts';
 import { Desk, serveDesk } from './window.ts';
 
 export interface ListenOptions {
@@ -23,6 +24,8 @@ export interface ListenOptions {
   env: RoomEnv;
   book: SavedBook;
   downloads: string;
+  /** The most a send from a device set to "Always accept" may total and still be saved with no question (files-direct-69). Default: the constant in shared/config.ts, or the test setting. */
+  autoMax?: number;
   emit: (e: ProgramEvent) => void;
 }
 
@@ -63,14 +66,22 @@ export async function runListen(o: ListenOptions): Promise<number> {
     if (busy || stopping) return; // one meeting at a time, as a page leaves an invitation alone when it has a room open
     busy = true;
     emit({ event: 'invite', device: dev.name });
-    const desk = (current = new Desk({ env, book, downloads: o.downloads, invited: { dev, nonce } }));
-    const server = await serveDesk(desk, { idleMs: io.windowIdleMs });
-    const how = { noWindow: o.noWindow, shell: Boolean(o.shell), json: o.json };
-    const handle = await showWindow(server, desk, how, io);
-    await desk.ended;
-    windowEnded(server, how, io);
-    await handle?.close();
-    await server.close();
+    // "Always accept from this device" (files-direct-69): with the switch on, no window is made until the person has to be asked (the send is over the limit, or the switch went off meanwhile)
+    let ask!: () => void;
+    const asked = new Promise<'ask'>((r) => (ask = () => r('ask')));
+    // the switch is read from this computer's own file now: the device the presence code holds may have been read before the person changed it
+    const auto = book.devices().find((d) => d.id === dev.id)?.always === true ? { maxBytes: o.autoMax ?? autoLimit(io.env), asking: ask, saved: (info: { device: string; files: string[]; folder: string; paths: string[] }) => emit({ event: 'auto-saved', ...info }) } : undefined;
+    const desk = (current = new Desk({ env, book, downloads: o.downloads, invited: { dev, nonce }, ...(auto ? { auto } : {}) }));
+    const first = auto ? await Promise.race([asked, desk.ended.then(() => 'ended' as const)]) : 'ask';
+    if (first === 'ask') {
+      const server = await serveDesk(desk, { idleMs: io.windowIdleMs });
+      const how = { noWindow: o.noWindow, shell: Boolean(o.shell), json: o.json };
+      const handle = await showWindow(server, desk, how, io);
+      await desk.ended;
+      windowEnded(server, how, io);
+      await handle?.close();
+      await server.close();
+    }
     current = null;
     busy = false;
   };

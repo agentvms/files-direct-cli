@@ -45,6 +45,7 @@ export const SAVED = {
       busy: 'You both asked at once. Press Remember on just one of them.',
       'timed-out': 'No answer, so nothing was saved.',
       'not-saved': 'This browser would not keep it, so nothing was saved. Private browsing can cause this.',
+      gone: 'The other device has gone, so it cannot be remembered now.',
     })[why],
   sendTo: (name: string) => 'Send to ' + name,
   notHere: (name: string) => name + ' closed the page. Open it there and try again.',

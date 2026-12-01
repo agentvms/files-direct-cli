@@ -40,6 +40,8 @@ export class PairHost implements PairPort {
   /** The name the other device said it has (files-direct-42), where a nickname for it starts. */
   private peerName = '';
   private up = false;
+  /** A device was kept by this room: there is nothing left to offer. */
+  private kept = false;
 
   constructor(private readonly o: PairHostOptions) {
     if (o.saved) {
@@ -57,7 +59,10 @@ export class PairHost implements PairPort {
           const t = setTimeout(fn, ms);
           return () => clearTimeout(t);
         },
-        saved: (d) => o.onSaved?.(d),
+        saved: (d) => {
+          this.kept = true;
+          o.onSaved?.(d);
+        },
       });
     }
   }
@@ -91,6 +96,10 @@ export class PairHost implements PairPort {
     if (m && m.t === 'pair' && m.p === 'name') this.peerName = cleanDeviceName(m.name);
     void this.flow?.handle(m);
     this.names?.handle(m);
+  }
+
+  canRemember(): boolean {
+    return this.flow !== null && this.up && this.canPair && !this.kept;
   }
 
   /** Resolves when no try at remembering is under way (at once when none is). */
